@@ -19,78 +19,78 @@ You'll need at least `go 1.21` to build the `go-mmproxy` binary.
 
 `go-mmproxy` must be run:
 
-- On the same server as the proxy target (communication happens over the loopback interface).
-- As root or with `CAP_NET_ADMIN` capability to set `IP_TRANSPARENT` socket options.
+* On the same server as the proxy target (communication happens over the loopback interface).
+* As root or with `CAP\_NET\_ADMIN` capability to set `IP\_TRANSPARENT` socket options.
 
 ## Usage
 
-### Routing Setup
+### Automatic Configuration with `-a`
 
-Route all traffic originating from loopback back to loopback:
-
-```shell
-ip rule add from 127.0.0.1/8 iif lo table 123
-ip route add local 0.0.0.0/0 dev lo table 123
-
-ip -6 rule add from ::1/128 iif lo table 123
-ip -6 route add local ::/0 dev lo table 123
-```
-
-### Automatic Configuration with -a
-
-`go-mmproxy` provides an `-a` (or `--auto`) flag to automatically configure the necessary `ip rule`, `ip route`, and `iptables` settings. This simplifies the setup process significantly.
-
-**Recommendation:** Even when using the `-a` flag, it is highly recommended to specify the `--mark` option for all modes (including TCP) to ensure consistent routing behavior and easier troubleshooting.
+`go-mmproxy` provides an `-a` flag to automatically configure the necessary `ip rule`, `ip route`, and `iptables` / `ip6tables` settings. When `-a` is enabled and `-mark` is omitted (or `0`), `-mark` defaults to `123` (using routing table `-table`, which also defaults to `123`).
 
 ```shell
-sudo ./go-mmproxy --mode tcp --listen 0.0.0.0:8080 --target 127.0.0.1:80 --mark 123 -a
+# TCP Example
+sudo ./go-mmproxy -p tcp -l 0.0.0.0:8080 -4 127.0.0.1:80 -mark 123 -a
+
+# UDP Example
+sudo ./go-mmproxy -p udp -l 0.0.0.0:8080 -4 127.0.0.1:80 -mark 123 -a
+
+# FRP-UDP Example
+sudo ./go-mmproxy -p frpudp -l 127.0.0.1:17882 -4 127.0.0.1:7882 -a
 ```
 
-When using `udp` or `frpudp` modes, the `--mark` option is mandatory for the `-a` flag to correctly apply the required `iptables` rules.
-
-```shell
-sudo ./go-mmproxy --mode frpudp --listen 0.0.0.0:8080 --target 127.0.0.1:80 --mark 123 -a
-```
-
-*Note: This requires root privileges to execute the `ip` and `iptables` commands.*
+*Note: This requires root privileges to execute the `ip` and `iptables` / `ip6tables` commands.*
 
 ### Manual Configuration
 
-If you choose not to use the `-a` flag, you must manually configure the routing and firewall rules:
+If you choose not to use the `-a` flag, you must manually configure the routing and (when using `-mark`) firewall rules:
 
-1. **Routing Setup:**
-   ```shell
+1. **Default Source-IP Routing (without `-mark`):**
+
+```shell
    ip rule add from 127.0.0.1/8 iif lo table 123
    ip route add local 0.0.0.0/0 dev lo table 123
+
    ip -6 rule add from ::1/128 iif lo table 123
    ip -6 route add local ::/0 dev lo table 123
    ```
 
-2. **Firewall Setup (for UDP/FRP-UDP with --mark):**
-   If you are using `udp` or `frpudp` modes, you must manually configure `iptables` to route the marked packets:
-   ```shell
-   iptables -t mangle -A OUTPUT -p udp -m mark --mark 123 -j CONNMARK --save-mark
+2. **Mark-Based Routing \& Firewall Setup (with `-mark 123`):**
+Replace `<proto>` with `tcp` or `udp` (use `udp` for `udp` and `frpudp` modes), and `<target\_port>` with your target service port:
+
+```shell
+   ip route add local 0.0.0.0/0 dev lo table 123
+   ip -6 route add local ::/0 dev lo table 123
+
    ip rule add fwmark 123 table 123
+   ip -6 rule add fwmark 123 table 123
+
+   iptables -t mangle -A OUTPUT -p <proto> --sport <target\_port> -j MARK --set-mark 123
+   ip6tables -t mangle -A OUTPUT -p <proto> --sport <target\_port> -j MARK --set-mark 123
    ```
 
 ### Starting go-mmproxy
 
 ```shell
 # TCP Example
-./go-mmproxy --mode tcp --listen 0.0.0.0:8080 --target 127.0.0.1:80
+./go-mmproxy -p tcp -l 0.0.0.0:8080 -4 127.0.0.1:80
 
 # UDP Example
-./go-mmproxy --mode udp --listen 0.0.0.0:8080 --target 127.0.0.1:80 --mark 123
+./go-mmproxy -p udp -l 0.0.0.0:8080 -4 127.0.0.1:80 -mark 123
 
 # FRP-UDP Example
-./go-mmproxy --mode frpudp --listen 0.0.0.0:8080 --target 127.0.0.1:80 --mark 123
+./go-mmproxy -p frpudp -l 127.0.0.1:17882 -4 127.0.0.1:7882 -mark 123
 ```
 
+### Command-Line Flags
+
+```text
 Usage of ./go-mmproxy:
   -4 string
     	Address to which IPv4 traffic will be forwarded to (default "127.0.0.1:443")
   -6 string
-    	Address to which IPv6 traffic will be forwarded to (default "[::1]:443")
+    	Address to which IPv6 traffic will be forwarded to (default "\[::1]:443")
+  -a	Automatically setup ip rules and routing tables
   -allowed-subnets string
     	Path to a file that contains allowed subnets of the proxy servers
   -close-after int
@@ -103,6 +103,8 @@ Usage of ./go-mmproxy:
     	The mark that will be set on outbound packets
   -p string
     	Protocol that will be proxied: tcp, udp, frpudp (default "tcp")
+  -table int
+    	The routing table that will be used for outbound packets (default 123)
   -v int
     	0 - no logging of individual connections
     	1 - log errors occurring in individual connections
@@ -112,7 +114,7 @@ Usage of ./go-mmproxy:
 Example invocation:
 
 ```shell
-sudo ./go-mmproxy -l 0.0.0.0:25577 -4 127.0.0.1:25578 -6 [::1]:25578 --allowed-subnets ./path-prefixes.txt
+sudo ./go-mmproxy -l 0.0.0.0:25577 -4 127.0.0.1:25578 -6 \[::1]:25578 -allowed-subnets ./path-prefixes.txt
 ```
 
 ## Benchmark
@@ -122,19 +124,20 @@ sudo ./go-mmproxy -l 0.0.0.0:25577 -4 127.0.0.1:25578 -6 [::1]:25578 --allowed-s
 The benchmark was ran on Dell XPS 9570 with Intel Core i9-8950HK CPU @ 2.90GHz (12 logical cores). The upstream service to which proxy sent traffic was mocked by [bpf-echo](https://github.com/path-network/bpf-echo) server.
 Traffic was generated by [tcpkali](https://github.com/satori-com/tcpkali) v1.1.1 .
 
-The following command was used for load generation in all cases (50 connections, 10s runtime, send PROXYv1 header for each connection, use `PING\r\n` as TCP message):
+The following command was used for load generation in all cases (50 connections, 10s runtime, send PROXYv1 header for each connection, use `PING\\r\\n` as TCP message):
 
-```
-tcpkali -c 50 -T 10s -e1 'PROXY TCP4 127.0.0.1 127.0.0.1 \{connection.uid} 25578\r\n' -m 'PING\r\n' 127.0.0.1:1122
+```shell
+tcpkali -c 50 -T 10s -e1 'PROXY TCP4 127.0.0.1 127.0.0.1 \\{connection.uid} 25578\\r\\n' -m 'PING\\r\\n' 127.0.0.1:1122
 ```
 
 ### Results
 
-|                         | ⇅ Mbps    | ↓ Mbps    | ↑ Mbps    | ↓ pkt/s   | ↑ pkt/s   |
-| ----------------------- | --------- | --------- | --------- | --------- | --------- |
-| cloudflare/mmproxy      | 1524.454  | 756.385   | 768.069   | 70365.9   | 65921.9   |
-| go-mmproxy GOMAXPROCS=1 | 7418.312  | 2858.794  | 4559.518  | 262062.7  | 391334.6  |
-| go-mmproxy              | 45483.233 | 16142.348 | 29340.885 | 1477889.6 | 2518271.5 |
-| no proxy                | 52640.116 | 22561.129 | 30078.987 | 2065805.4 | 2581621.3 |
+||⇅ Mbps|↓ Mbps|↑ Mbps|↓ pkt/s|↑ pkt/s|
+|-|-|-|-|-|-|
+|cloudflare/mmproxy|1524.454|756.385|768.069|70365.9|65921.9|
+|go-mmproxy GOMAXPROCS=1|7418.312|2858.794|4559.518|262062.7|391334.6|
+|go-mmproxy|45483.233|16142.348|29340.885|1477889.6|2518271.5|
+|no proxy|52640.116|22561.129|30078.987|2065805.4|2581621.5|
 
-![result barchart](benchmark.png)
+!\[result barchart](benchmark.png)
+
